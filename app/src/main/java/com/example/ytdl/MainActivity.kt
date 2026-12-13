@@ -386,11 +386,16 @@ class MainActivity : Activity() {
     private fun friendlyError(error: Exception): String {
         val raw = error.message.orEmpty()
         return when {
-            raw.contains("403") -> "دسترسی از طرف سرویس رد شد (HTTP 403)."
-            raw.contains("404") -> "ویدیو پیدا نشد یا لینک اشتباه است."
-            raw.contains("timeout", true) -> "اتصال به سرویس بیش از حد طول کشید."
-            raw.contains("Unsupported", true) -> "این نوع لینک پشتیبانی نمی‌شود."
-            else -> raw.take(180).ifBlank { "خطای نامشخص؛ اتصال اینترنت را بررسی کنید." }
+            raw.contains("HTTP 403") || raw.contains("HTTP 404") ||
+                raw.contains("HTTP 429") || raw.contains("HTTP 5") ->
+                raw.take(480)
+            raw.contains("timeout", true) || raw.contains("timed out", true) ->
+                "اتصال هنگام دریافت فایل بیش از حد طول کشید."
+            raw.contains("Unsupported", true) ->
+                "این نوع جریان رسانه‌ای پشتیبانی نمی‌شود: ${raw.take(180)}"
+            else -> raw.take(300).ifBlank {
+                "خطای نامشخص؛ نوع اتصال و دسترسی شبکه را بررسی کنید."
+            }
         }
     }
 
@@ -431,7 +436,24 @@ class MainActivity : Activity() {
             .build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
-                throw Exception("HTTP ${response.code} هنگام دریافت $label")
+                // Report safe diagnostics only: never expose the signed stream URL or query tokens.
+                val host = runCatching { Uri.parse(link).host }.getOrNull() ?: "نامشخص"
+                val contentType = response.header("Content-Type")?.take(80) ?: "نامشخص"
+                val server = response.header("Server")?.take(80) ?: "نامشخص"
+                val responseText = response.body?.string().orEmpty()
+                    .replace(Regex("<[^>]*>"), " ")
+                    .replace(Regex("https?://\\S+"), "[link]")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .take(220)
+                val diagnostic = buildString {
+                    append("HTTP ${response.code} هنگام دریافت $label")
+                    append(" | میزبان: $host")
+                    append(" | نوع پاسخ: $contentType")
+                    append(" | سرور: $server")
+                    if (responseText.isNotBlank()) append(" | پیام سرور: $responseText")
+                }
+                throw Exception(diagnostic)
             }
             val body = response.body ?: throw Exception("پاسخ خالی هنگام دریافت $label")
             val total = body.contentLength()

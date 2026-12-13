@@ -140,7 +140,7 @@ class MainActivity : Activity() {
         urlInput = EditText(this).apply {
             hint = "لینک را اینجا وارد کنید"
             textSize = 14f
-            singleLine = true
+            setSingleLine(true)
             setTextColor(dark)
             setHintTextColor(muted)
             setPadding(dp(15), dp(13), dp(15), dp(13))

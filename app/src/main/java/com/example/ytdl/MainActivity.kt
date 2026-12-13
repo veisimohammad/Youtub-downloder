@@ -76,6 +76,10 @@ class MainActivity : Activity() {
     private lateinit var fetchButton: Button
     private lateinit var downloadButton: Button
     private lateinit var progress: ProgressBar
+    private lateinit var progressStageText: TextView
+    private lateinit var progressPercentText: TextView
+    private lateinit var progressStatsText: TextView
+    private lateinit var progressSpeedText: TextView
     private lateinit var status: TextView
     private lateinit var details: TextView
     private var options: List<DownloadOption> = emptyList()
@@ -186,13 +190,36 @@ class MainActivity : Activity() {
         val downloadParams = matchWrap().apply { topMargin = dp(10) }
         page.addView(downloadButton, downloadParams)
 
+        val progressCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(15), dp(16), dp(15))
+            background = rounded(Color.WHITE, 16, Color.rgb(224, 230, 240))
+        }
+        progressStageText = text("وضعیت دانلود: آماده", 13f, dark, true)
+        progressCard.addView(progressStageText, matchWrap())
+        val progressHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(8))
+        }
+        progressPercentText = text("۰٪", 19f, blue, true)
+        progressStatsText = text("۰ بایت از —", 12f, muted).apply { gravity = Gravity.END }
+        progressHeader.addView(progressPercentText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        progressHeader.addView(progressStatsText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f))
+        progressCard.addView(progressHeader, matchWrap())
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
+            isIndeterminate = false
             progressTintList = android.content.res.ColorStateList.valueOf(blue)
             progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(222, 228, 239))
         }
-        page.addView(progress, matchWrap().apply { topMargin = dp(20) })
+        progressCard.addView(progress, matchWrap())
+        progressSpeedText = text("سرعت: —", 12f, muted).apply {
+            setPadding(0, dp(9), 0, 0)
+        }
+        progressCard.addView(progressSpeedText, matchWrap())
+        page.addView(progressCard, matchWrap().apply { topMargin = dp(20) })
 
         status = text("آماده", 13f, muted).apply {
             gravity = Gravity.CENTER
@@ -369,16 +396,49 @@ class MainActivity : Activity() {
 
     private fun ui(action: () -> Unit) = runOnUiThread(action)
 
-    private fun downloadStream(link: String, output: File, label: String): File {
+    private fun formatBytes(bytes: Long): String {
+        if (bytes < 1024) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024) return String.format(java.util.Locale.US, "%.1f KB", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024) return String.format(java.util.Locale.US, "%.2f MB", mb)
+        return String.format(java.util.Locale.US, "%.2f GB", mb / 1024.0)
+    }
+
+    private fun showStage(message: String, indeterminate: Boolean = true) {
+        ui {
+            progress.isIndeterminate = indeterminate
+            progressStageText.text = message
+            status.text = message
+            if (indeterminate) {
+                progressPercentText.text = "—"
+                progressStatsText.text = "در حال پردازش"
+                progressSpeedText.text = "سرعت: —"
+            }
+        }
+    }
+
+    private fun downloadStream(
+        link: String,
+        output: File,
+        label: String,
+        phaseStart: Int,
+        phaseSpan: Int
+    ): File {
         val request = okhttp3.Request.Builder()
             .url(link)
             .header("User-Agent", USER_AGENT)
             .build()
         http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
-            val body = response.body ?: throw Exception("پاسخ خالی از سرور")
+            if (!response.isSuccessful) {
+                throw Exception("HTTP ${response.code} هنگام دریافت $label")
+            }
+            val body = response.body ?: throw Exception("پاسخ خالی هنگام دریافت $label")
             val total = body.contentLength()
             var received = 0L
+            var lastSampleBytes = 0L
+            var lastSampleTime = System.nanoTime()
+            var lastUiTime = 0L
             output.outputStream().buffered().use { out ->
                 body.byteStream().buffered().use { input ->
                     val buffer = ByteArray(64 * 1024)
@@ -387,20 +447,46 @@ class MainActivity : Activity() {
                         if (count < 0) break
                         out.write(buffer, 0, count)
                         received += count
-                        if (total > 0) {
-                            val percent = (received * 100 / total).toInt().coerceIn(0, 100)
-                            ui {
-                                progress.progress = percent
-                                status.text = "دریافت $label: $percent٪"
+                        val now = System.nanoTime()
+                        val elapsedMs = (now - lastSampleTime) / 1_000_000L
+                        if (elapsedMs >= 600 || (total > 0 && received >= total)) {
+                            val speed = if (elapsedMs > 0) {
+                                ((received - lastSampleBytes) * 1000.0 / elapsedMs).toLong()
+                            } else 0L
+                            lastSampleBytes = received
+                            lastSampleTime = now
+                            if (now - lastUiTime >= 450_000_000L || (total > 0 && received >= total)) {
+                                lastUiTime = now
+                                val localPercent = if (total > 0) {
+                                    (received * 100 / total).toInt().coerceIn(0, 100)
+                                } else null
+                                val overallPercent = localPercent?.let {
+                                    (phaseStart + (it * phaseSpan / 100)).coerceIn(0, 100)
+                                }
+                                ui {
+                                    progress.isIndeterminate = total <= 0
+                                    if (overallPercent != null) {
+                                        progress.progress = overallPercent
+                                        progressPercentText.text = "$overallPercent٪"
+                                    } else {
+                                        progressPercentText.text = "—"
+                                    }
+                                    progressStageText.text = "در حال دریافت $label"
+                                    progressStatsText.text = if (total > 0) {
+                                        "${formatBytes(received)} از ${formatBytes(total)}"
+                                    } else {
+                                        "${formatBytes(received)} دریافت‌شده"
+                                    }
+                                    progressSpeedText.text = "سرعت: ${formatBytes(speed)}/s"
+                                    status.text = "در حال دریافت $label"
+                                }
                             }
-                        } else {
-                            ui { status.text = "در حال دریافت $label • ${received / (1024 * 1024)} MB" }
                         }
                     }
                 }
             }
         }
-        if (!output.exists() || output.length() == 0L) throw Exception("فایل دریافتی خالی است")
+        if (!output.exists() || output.length() == 0L) throw Exception("فایل $label دریافتی خالی است")
         return output
     }
 
@@ -480,7 +566,12 @@ class MainActivity : Activity() {
         }
         val selected = options[qualitySpinner.selectedItemPosition]
         setBusy(true, "دانلود در حال آماده‌سازی...")
+        progress.isIndeterminate = false
         progress.progress = 0
+        progressStageText.text = "آماده‌سازی دانلود"
+        progressPercentText.text = "۰٪"
+        progressStatsText.text = "۰ بایت از —"
+        progressSpeedText.text = "سرعت: —"
         Thread {
             val videoFile = File(cacheDir, "download_video.mp4")
             val audioFile = File(cacheDir, "download_audio.m4a")
@@ -490,18 +581,28 @@ class MainActivity : Activity() {
                 audioFile.delete()
                 finalFile.delete()
 
+                val separateTracks = selected.video != null && selected.audio != null
                 val downloadedVideo = selected.video?.let {
-                    downloadStream(it.content, videoFile, "ویدیو")
+                    showStage("در حال دریافت ویدیو", true)
+                    downloadStream(
+                        it.content, videoFile, "ویدیو",
+                        0, if (separateTracks) 50 else 100
+                    )
                 }
                 val downloadedAudio = selected.audio?.let {
-                    downloadStream(it.content, audioFile, "صدا")
+                    showStage("در حال دریافت صدا", true)
+                    downloadStream(
+                        it.content, audioFile, "صدا",
+                        if (separateTracks) 50 else 0,
+                        if (separateTracks) 50 else 100
+                    )
                 }
 
                 val output = when {
                     selected.audioOnly -> downloadedAudio
                         ?: throw Exception("جریان صوتی در دسترس نیست")
                     downloadedAudio != null -> {
-                        ui { status.text = "در حال ترکیب صدا و تصویر..." }
+                        showStage("در حال ترکیب صدا و تصویر...", true)
                         mux(
                             downloadedVideo ?: throw Exception("جریان ویدیو موجود نیست"),
                             downloadedAudio,
@@ -514,10 +615,16 @@ class MainActivity : Activity() {
 
                 val extension = if (selected.audioOnly) "m4a" else "mp4"
                 val safeName = "${videoTitle}_${selected.video?.resolution ?: "audio"}.$extension"
+                showStage("در حال ذخیره فایل در حافظه دستگاه...", true)
                 saveToMediaStore(output, safeName, selected.audioOnly)
 
                 ui {
+                    progress.isIndeterminate = false
                     progress.progress = 100
+                    progressStageText.text = "دانلود کامل شد"
+                    progressPercentText.text = "۱۰۰٪"
+                    progressStatsText.text = "فایل ذخیره شد"
+                    progressSpeedText.text = "سرعت: —"
                     fetchButton.isEnabled = true
                     downloadButton.isEnabled = true
                     downloadButton.alpha = 1f
@@ -525,6 +632,10 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {
                 ui {
+                    progress.isIndeterminate = false
+                    progressStageText.text = "دانلود ناموفق بود"
+                    progressPercentText.text = "—"
+                    progressSpeedText.text = "سرعت: —"
                     fetchButton.isEnabled = true
                     downloadButton.isEnabled = options.isNotEmpty()
                     downloadButton.alpha = if (options.isNotEmpty()) 1f else 0.5f

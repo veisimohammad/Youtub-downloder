@@ -94,24 +94,30 @@ class MainActivity : Activity() {
                     btnDl.isEnabled = opts.isNotEmpty()
                     status.text = info.name
                 }
-            } catch (e: Exception) { ui { status.text = "خطا: ${e.message}" } }
+            } catch (e: Exception) { ui { status.text = "خطا: ${e.javaClass.simpleName}: ${e.message}" } }
         }.start()
     }
 
     private fun get(link: String, out: File, label: String): File {
-        val req = okhttp3.Request.Builder().url(link).header("User-Agent", UA).header("Range", "bytes=0-").build()
-        http.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) throw Exception("HTTP ${r.code}")
-            val body = r.body ?: throw Exception("empty")
-            val total = body.contentLength()
-            var done = 0L
-            out.outputStream().use { o ->
-                body.byteStream().use { i ->
+        val chunk = 10L * 1024 * 1024
+        var start = 0L
+        var total = -1L
+        out.outputStream().use { o ->
+            while (total < 0 || start < total) {
+                val req = okhttp3.Request.Builder().url(link).header("User-Agent", UA)
+                    .header("Range", "bytes=$start-${start + chunk - 1}").build()
+                http.newCall(req).execute().use { r ->
+                    if (!r.isSuccessful) throw Exception("HTTP ${r.code} ($label)")
+                    val body = r.body ?: throw Exception("empty")
+                    if (total < 0) total = r.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
+                        ?: body.contentLength()
                     val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = i.read(buf); if (n < 0) break
-                        o.write(buf, 0, n); done += n
-                        if (total > 0) ui { bar.progress = (done * 100 / total).toInt(); status.text = "دانلود $label: ${bar.progress}%" }
+                    body.byteStream().use { i ->
+                        while (true) {
+                            val n = i.read(buf); if (n < 0) break
+                            o.write(buf, 0, n); start += n
+                            if (total > 0) ui { bar.progress = (start * 100 / total).toInt(); status.text = "دانلود $label: ${bar.progress}%" }
+                        }
                     }
                 }
             }
@@ -165,7 +171,7 @@ class MainActivity : Activity() {
                 save(final, name, o.audioOnly)
                 cacheDir.listFiles()?.forEach { it.delete() }
                 ui { status.text = "ذخیره شد: ${if (o.audioOnly) "Music" else "Movies"}/YTDL"; btnDl.isEnabled = true }
-            } catch (e: Exception) { ui { status.text = "خطا: ${e.message}"; btnDl.isEnabled = true } }
+            } catch (e: Exception) { ui { status.text = "خطا: ${e.javaClass.simpleName}: ${e.message}"; btnDl.isEnabled = true } }
         }.start()
     }
 }

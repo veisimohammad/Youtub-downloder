@@ -296,6 +296,7 @@ class MainActivity : Activity() {
                     downloadButton.alpha = if (sorted.isNotEmpty()) 1f else 0.5f
                     fetchButton.isEnabled = true
                     details.text = "عنوان: ${info.name}\nکیفیت‌های قابل دریافت: ${sorted.size}"
+                    fetchButton.isEnabled = true
                     status.text = if (sorted.isEmpty())
                         "برای این لینک کیفیت قابل دریافت پیدا نشد."
                     else

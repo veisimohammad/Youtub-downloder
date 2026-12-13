@@ -303,12 +303,57 @@ class MainActivity : Activity() {
                         "کیفیت‌ها دریافت شدند؛ یکی را انتخاب کنید."
                 }
             } catch (e: Exception) {
+                val message = explainFetchError(e)
                 ui {
+                    options = emptyList()
+                    videoTitle = "video"
+                    qualitySpinner.adapter = ArrayAdapter(
+                        this,
+                        android.R.layout.simple_spinner_dropdown_item,
+                        emptyList<String>()
+                    )
+                    qualitySpinner.isEnabled = false
+                    downloadButton.isEnabled = false
+                    downloadButton.alpha = 0.5f
+                    details.text = "عنوان و کیفیت‌ها دریافت نشدند."
                     fetchButton.isEnabled = true
-                    status.text = "دریافت اطلاعات ناموفق بود: ${friendlyError(e)}"
+                    status.text = message
                 }
             }
         }.start()
+    }
+
+    private fun explainFetchError(error: Throwable): String {
+        val chain = generateSequence(error) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" ")
+            .lowercase()
+
+        return when {
+            listOf(
+                "not a bot",
+                "confirm that you're not",
+                "sign in to confirm",
+                "bot verification"
+            ).any { it in chain } ->
+                "یوتیوب برای این درخواست تأیید هویت می‌خواهد. این برنامه نمی‌تواند این مرحله را انجام دهد. ویدئو را در برنامه رسمی YouTube بررسی کنید."
+            "403" in chain || "forbidden" in chain ->
+                "یوتیوب درخواست را نپذیرفت (HTTP 403). عنوان و کیفیت‌ها دریافت نشدند."
+            "429" in chain || "too many requests" in chain ->
+                "سرویس درخواست‌ها را محدود کرده است (HTTP 429). بعداً دوباره تلاش کنید."
+            "timeout" in chain || "timed out" in chain ->
+                "اتصال به سرویس بیش از حد طول کشید؛ اینترنت را بررسی کنید."
+            "private" in chain || "members-only" in chain || "members only" in chain ->
+                "این ویدئو خصوصی یا دارای دسترسی محدود است."
+            "age-restricted" in chain || "age restricted" in chain ->
+                "این ویدئو دارای محدودیت سنی است و برنامه نمی‌تواند اطلاعات آن را دریافت کند."
+            "unsupported" in chain ->
+                "این نوع لینک پشتیبانی نمی‌شود."
+            "404" in chain || "not found" in chain || "unavailable" in chain ->
+                "ویدئو پیدا نشد یا در دسترس نیست؛ لینک را بررسی کنید."
+            else ->
+                "دریافت اطلاعات ویدئو ناموفق بود. اتصال اینترنت و درستی لینک را بررسی کنید. جزئیات: ${error.message ?: error.javaClass.simpleName}"
+        }
     }
 
     private fun friendlyError(error: Exception): String {
